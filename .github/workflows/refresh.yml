@@ -1,0 +1,38 @@
+name: Refresh public subscription
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: public-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Xray in temporary directory
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fLsS --max-time 90 --retry 2 -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip
+          echo '70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e  xray.zip' | sha256sum -c -
+          unzip -q xray.zip xray
+          chmod +x xray
+      - name: Check two HTTPS destinations via each candidate
+        run: XRAY="$RUNNER_TEMP/xray" python3 update.py
+      - name: Publish only sanitized public lists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- sub.txt primary.txt backup.txt
+          git diff --cached --quiet && exit 0
+          git commit -m 'Refresh tested public endpoints'
+          gh auth setup-git
+          git push origin HEAD:main
