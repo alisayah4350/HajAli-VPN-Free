@@ -32,7 +32,12 @@ def load():
                     if a:items.setdefault(a[0],a)
                 except (ValueError,TypeError,KeyError,AttributeError):pass
         except Exception as e:print(name,type(e).__name__)
-    return list(items.values())[:48]
+    candidates=list(items.values())[:48]
+    if Path('sub.txt').exists():
+        for line in base64.b64decode(Path('sub.txt').read_bytes()).decode().splitlines():
+            old=decode(line)
+            if old and old not in candidates:candidates.append(old)
+    return candidates
 def probe(a):
     host,port,uid,q=a
     with socket.socket() as sock:
@@ -65,7 +70,7 @@ def probe(a):
             for url,code in [('https://www.gstatic.com/generate_204','204'),('https://www.cloudflare.com/cdn-cgi/trace','200')]:
                 res=subprocess.run(['curl','-q','--noproxy','','--proxy',f'socks5h://127.0.0.1:{p}','-sS','--connect-timeout','12','--max-time','22','-o',os.devnull,'-w','%{http_code} %{time_total}',url],capture_output=True,text=True)
                 if res.returncode or not res.stdout.startswith(code+' '):
-                    print('Failed',urlsplit(url).hostname,'curl',res.returncode,res.stdout.strip(),flush=True)
+                    print(f"Failed {urlsplit(url).hostname} curl {res.returncode} {res.stdout.strip()}",flush=True)
                     return
                 times.append(float(res.stdout.split()[1]))
             return sum(times),a
@@ -89,6 +94,8 @@ if __name__=='__main__':
     print('Candidates',len(items),flush=True)
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
         ok=sorted(x for x in pool.map(probe,items) if x)
+    ok=list({x[1][0]:x for x in reversed(ok)}.values())
+    ok.sort()
     print('Passed',len(ok),'seconds',[round(x[0],2) for x in ok])
     if len(ok)<7:raise SystemExit('Fewer than seven passing endpoints. Keep previous subscriptions.')
     rows=[share(a,i) for i,(_,a) in enumerate(ok[:7])]
