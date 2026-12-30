@@ -72,13 +72,18 @@ def probe(a, detailed=False):
                 return
             times=[]
             tests=[('https://www.gstatic.com/generate_204','204'),('https://www.cloudflare.com/cdn-cgi/trace','200')]
-            if detailed:tests.append(('https://speed.cloudflare.com/__down?bytes=250000','200'))
+            if detailed:
+                tests.extend([('https://speed.cloudflare.com/__down?bytes=250000','200'),
+                              ('https://speed.cloudflare.com/__up','200')])
             for url,code in tests:
-                res=subprocess.run(['curl','-q','--noproxy','','--proxy',f'socks5h://127.0.0.1:{p}','-sS','--connect-timeout','12','--max-time','22','-o',os.devnull,'-w','%{http_code} %{time_total} %{size_download} dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect}',url],capture_output=True,text=True)
+                upload=url.endswith('__up')
+                extra=['-H','Content-Type: application/octet-stream','--data-binary','@-'] if upload else []
+                res=subprocess.run(['curl','-q','--noproxy','','--proxy',f'socks5h://127.0.0.1:{p}','-sS','--connect-timeout','12','--max-time','22','-o',os.devnull,'-w','%{http_code} %{time_total} %{size_download} %{size_upload} local_dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect}',*extra,url],input='x'*100000 if upload else None,capture_output=True,text=True)
                 if res.returncode or not res.stdout.startswith(code+' '):
                     print(f"Failed {urlsplit(url).hostname} curl {res.returncode} {res.stdout.strip()} {res.stderr.strip()[:250]}",flush=True)
                     return
-                if url==tests[-1][0] and detailed and res.stdout.split()[2]!="250000":return
+                if upload and res.stdout.split()[3]!='100000':return
+                if '__down' in url and res.stdout.split()[2]!='250000':return
                 times.append(float(res.stdout.split()[1]))
             return times
         finally:
@@ -96,37 +101,55 @@ def probe(a, detailed=False):
 def share(a,i):
     host,port,uid,q=a
     return f'vless://{uid}@{host}:{port}?'+urlencode(q)+'#'+quote('Primary' if i==0 else f'Backup-{i:02}')
-def assess(a):
-    rounds=[]
-    for _ in range(3):
-        t=probe(a,True)
-        if not t:return
-        rounds.append(t)
-    latency=[sum(t[:2]) for t in rounds]
-    download=[t[2] for t in rounds]
-    # Penalize slow tails as well as median transfer and request time.
-    score=median(latency)+median(download)+0.25*(max(latency)+max(download))
-    return score,a
+def quality(rounds):
+    good=[r for r in rounds if r]
+    if not good:return 0
+    elapsed=[sum(r) for r in good]
+    stability=min(elapsed)/max(elapsed)
+    latency=median((r[0]+r[1])/2 for r in good)
+    down=median(2/r[2] for r in good)
+    up=median(.8/r[3] for r in good)
+    return (30*len(good)/len(rounds)+25*stability+20*down/(down+4)
+            +15/(1+latency/.5)+10*up/(up+2))
 
-def select(results):
-    chosen=[]
-    seen=set()
-    for score,a in sorted(results,key=lambda x:x[0]):
-        if a[0] in seen:continue
-        seen.add(a[0])
-        chosen.append((score,a))
-        if len(chosen)==7:return chosen
-    return []
+def assess(a):
+    rounds=[probe(a,True) for _ in range(3)]
+    score=quality(rounds)
+    # A perfect success rate is also a publication requirement.
+    if all(rounds) and score>=60:
+        return score,a
+
+def select(results,old):
+    ranked=sorted(results,key=lambda x:-x[0])
+    kept=list({r[1][0]:r for r in reversed(ranked) if r[1] in old}.values())
+    def available(r):
+        return all(r[1][0]!=k[1][0] for k in kept)
+    for r in ranked:
+        if len(kept)>=7:break
+        if available(r):kept.append(r)
+    if len(kept)!=7:return []
+    for _ in range(2):
+        incumbents=[k for k in kept if k[1] in old]
+        if not incumbents:break
+        weakest=min(incumbents,key=lambda k:k[0])
+        better=next((r for r in ranked if available(r) and r[0]>=weakest[0]+3),None)
+        if not better:break
+        kept.remove(weakest)
+        kept.append(better)
+    return sorted(kept,key=lambda x:-x[0])
 
 def main():
+    old=[decode(l) for l in base64.b64decode(Path('sub.txt').read_bytes()).decode().splitlines()]
+    assert len(old)==7 and all(old) and len({a[0] for a in old})==7
     items=load()
     print('Candidates',len(items),flush=True)
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
         passed=[a for a,t in zip(items,pool.map(probe,items)) if t]
         print('Screened successfully',len(passed),flush=True)
         results=[r for r in pool.map(assess,passed) if r]
-    best=select(results)
-    print('Repeated passes',len(results),'selected scores',[round(x[0],3) for x in best],flush=True)
+    best=select(results,old)
+    print('Repeated passes',len(results),'selected scores',[round(x[0],3) for x in best],
+          'retained',sum(a in old for _,a in best),flush=True)
     if not best:
         raise SystemExit('Insufficient repeated passes. Previous files untouched.')
     rows=[share(a,i) for i,(_,a) in enumerate(best)]

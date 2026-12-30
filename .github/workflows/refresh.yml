@@ -14,11 +14,12 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - run: python3 test_selection.py
       - name: Install pinned Xray in temporary directory
         run: |
           cd "$RUNNER_TEMP"
