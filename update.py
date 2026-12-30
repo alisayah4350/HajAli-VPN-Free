@@ -24,7 +24,7 @@ def load():
     items={}
     for name in ['verified-iran','top','verified-lite']:
         try:
-            with urlopen(ROOT+name+'.txt',timeout=12) as r: b=r.read(500000)
+            with urlopen(ROOT+name+'.txt',timeout=30) as r: b=r.read(500000)
             if b'://' not in b:b=base64.b64decode(b+b'===')
             for line in b.decode().splitlines():
                 try:
@@ -44,19 +44,43 @@ def probe(a):
     with tempfile.TemporaryDirectory() as d:
         path=Path(d)/'test.json'
         path.write_text(json.dumps(config))
-        proc=subprocess.Popen([XR,'run','-c',str(path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env={k:v for k,v in os.environ.items() if k in ['PATH','SystemRoot','SYSTEMROOT','TEMP','TMP','HOME']})
+        log=open(Path(d)/'xray.log','wb')
+        proc=subprocess.Popen([XR,'run','-c',str(path)],stdout=log,stderr=subprocess.STDOUT,env={k:v for k,v in os.environ.items() if k in ['PATH','SystemRoot','SYSTEMROOT','TEMP','TMP','HOME']})
         try:
-            time.sleep(.65)
-            if proc.poll() is not None:return
+            deadline=time.monotonic()+6
+            while True:
+                if proc.poll() is not None:
+                    print('Xray exited',proc.returncode)
+                    return
+                try:
+                    with socket.create_connection(('127.0.0.1',p),timeout=.5) as ready:
+                        ready.sendall(bytes([5,1,0]))
+                        if ready.recv(2)==bytes([5,0]):break
+                except OSError:
+                    if time.monotonic()>deadline:
+                        print('Xray startup timeout')
+                        return
+                    time.sleep(.1)
             times=[]
             for url,code in [('https://www.gstatic.com/generate_204','204'),('https://www.cloudflare.com/cdn-cgi/trace','200')]:
-                res=subprocess.run(['curl','-q','--noproxy','','--proxy',f'socks5h://127.0.0.1:{p}','-s','--max-time','7','-o',os.devnull,'-w','%{http_code} %{time_total}',url],capture_output=True,text=True)
-                if res.returncode or not res.stdout.startswith(code+' '):return
+                res=subprocess.run(['curl','-q','--noproxy','','--proxy',f'socks5h://127.0.0.1:{p}','-sS','--connect-timeout','12','--max-time','22','-o',os.devnull,'-w','%{http_code} %{time_total}',url],capture_output=True,text=True)
+                if res.returncode or not res.stdout.startswith(code+' '):
+                    print('Failed',urlsplit(url).hostname,'curl',res.returncode,res.stdout.strip(),flush=True)
+                    return
                 times.append(float(res.stdout.split()[1]))
             return sum(times),a
         finally:
             proc.terminate()
-            proc.wait(timeout=4)
+            try:proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            log.close()
+            lines=(Path(d)/'xray.log').read_text(errors='replace').splitlines()
+            for line in [l for l in lines if re.search('error|failed|warning|timeout|invalid',l,re.I) and 'core: Xray' not in l][-3:]:
+                for secret in (uid,q['pbk'],host,q['sni']):
+                    line=line.replace(secret,'[redacted]')
+                print('Xray:',line[:450],flush=True)
 def share(a,i):
     host,port,uid,q=a
     return f'vless://{uid}@{host}:{port}?'+urlencode(q)+'#'+quote('Primary' if i==0 else f'Backup-{i:02}')
@@ -66,7 +90,7 @@ if __name__=='__main__':
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
         ok=sorted(x for x in pool.map(probe,items) if x)
     print('Passed',len(ok),'seconds',[round(x[0],2) for x in ok])
-    if len(ok)<2:raise SystemExit('Less than two passing endpoints. Keep previous subscriptions.')
-    rows=[share(a,i) for i,(_,a) in enumerate(ok[:12])]
+    if len(ok)<7:raise SystemExit('Fewer than seven passing endpoints. Keep previous subscriptions.')
+    rows=[share(a,i) for i,(_,a) in enumerate(ok[:7])]
     for name,lines in [('sub',rows),('primary',rows[:1]),('backup',rows[1:2])]:
         Path(name+'.txt').write_bytes(base64.b64encode(('\n'.join(lines)+'\n').encode())+b'\n')
