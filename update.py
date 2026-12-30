@@ -1,6 +1,6 @@
 """Build a small subscription from explicitly public VLESS shares only."""
 from statistics import median
-import base64, concurrent.futures, ipaddress, json, os, pathlib, re, socket, subprocess, tempfile, time, uuid
+import hashlib, base64, concurrent.futures, ipaddress, json, os, pathlib, re, socket, subprocess, tempfile, time, uuid
 from urllib.parse import urlsplit,parse_qsl,urlencode,quote
 from urllib.request import urlopen
 from pathlib import Path
@@ -119,8 +119,24 @@ def assess(a):
     if all(rounds) and score>=60:
         return score,a
 
-def select(results,old):
-    ranked=sorted(results,key=lambda x:-x[0])
+def identity(a):
+    return hashlib.sha256(share(a,0).encode()).hexdigest()
+
+def recent_preferences():
+    path=Path('route-priority.json')
+    if not path.exists():return [],set()
+    data=json.loads(path.read_text())
+    if not 0<=time.time()-data['observed']<=48*3600:return [],set()
+    return data['order'],set(data['unreachable'])
+
+def select(results,old,order=(),unreachable=()):
+    # Each entry here has already passed every remote check this run.
+    if unreachable:results=[r for r in results if identity(r[1]) not in unreachable]
+    priorities={key:i for i,key in enumerate(order)}
+    def key(r):
+        return (priorities.get(identity(r[1]),len(order)), -r[0]) if order else (0,-r[0])
+
+    ranked=sorted(results,key=key)
     kept=list({r[1][0]:r for r in reversed(ranked) if r[1] in old}.values())
     def available(r):
         return all(r[1][0]!=k[1][0] for k in kept)
@@ -128,15 +144,22 @@ def select(results,old):
         if len(kept)>=7:break
         if available(r):kept.append(r)
     if len(kept)!=7:return []
+    # Promote fresh field-tested entries before comparing runner-only scores.
+    for r in ranked:
+        if not order or key(r)[0]==len(order):break
+        worst=max(kept,key=key)
+        if available(r) and key(r)<key(worst):
+            kept.remove(worst)
+            kept.append(r)
     for _ in range(2):
-        incumbents=[k for k in kept if k[1] in old]
+        incumbents=[k for k in kept if k[1] in old and key(k)[0]==len(order)]
         if not incumbents:break
         weakest=min(incumbents,key=lambda k:k[0])
         better=next((r for r in ranked if available(r) and r[0]>=weakest[0]+3),None)
         if not better:break
         kept.remove(weakest)
         kept.append(better)
-    return sorted(kept,key=lambda x:-x[0])
+    return sorted(kept,key=key)
 
 def main():
     old=[decode(l) for l in base64.b64decode(Path('sub.txt').read_bytes()).decode().splitlines()]
@@ -147,7 +170,7 @@ def main():
         passed=[a for a,t in zip(items,pool.map(probe,items)) if t]
         print('Screened successfully',len(passed),flush=True)
         results=[r for r in pool.map(assess,passed) if r]
-    best=select(results,old)
+    best=select(results,old,*recent_preferences())
     print('Repeated passes',len(results),'selected scores',[round(x[0],3) for x in best],
           'retained',sum(a in old for _,a in best),flush=True)
     if not best:
