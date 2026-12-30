@@ -19,3 +19,6 @@ assert not u.select(ranked,real,priority,priority)
 for name,expected in [('sub',real),('primary',real[:1]),('backup',real[1:2])]:
     b=u.Path(name+'.txt').read_bytes()
     assert [u.decode(l) for l in u.base64.b64decode(b,validate=True).decode().splitlines()]==expected
+assert u.preserves_routes(ranked,real)
+assert not u.preserves_routes(ranked[1:],real)
+assert u.preserves_routes(ranked,[])

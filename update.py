@@ -161,6 +161,9 @@ def select(results,old,order=(),unreachable=()):
         kept.append(better)
     return sorted(kept,key=key)
 
+def preserves_routes(best,protected):
+    return all(any(a==x for _,x in best) for a in protected)
+
 def main():
     old=[decode(l) for l in base64.b64decode(Path('sub.txt').read_bytes()).decode().splitlines()]
     assert len(old)==7 and all(old) and len({a[0] for a in old})==7
@@ -170,7 +173,15 @@ def main():
         passed=[a for a,t in zip(items,pool.map(probe,items)) if t]
         print('Screened successfully',len(passed),flush=True)
         results=[r for r in pool.map(assess,passed) if r]
-    best=select(results,old,*recent_preferences())
+        order,blocked=recent_preferences()
+        protected=[a for a in old if identity(a) in order]
+        missed=[a for a in protected if not any(a==x for _,x in results)]
+        if missed:
+            print('Retrying full qualification for',len(missed),'preferred entries',flush=True)
+            results.extend(r for r in pool.map(assess,missed) if r)
+    best=select(results,old,order,blocked)
+    if not preserves_routes(best,protected):
+        raise SystemExit('Insufficient validated replacements. Holding the previous field-tested subscription.')
     print('Repeated passes',len(results),'selected scores',[round(x[0],3) for x in best],
           'retained',sum(a in old for _,a in best),flush=True)
     if not best:
