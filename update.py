@@ -155,5 +155,5 @@ def main():
     rows=[share(a,i) for i,(_,a) in enumerate(best)]
     assert all(decode(line)==a for line,(_,a) in zip(rows,best))
     for name,lines in [('sub',rows),('primary',rows[:1]),('backup',rows[1:2])]:
-        Path(name+'.txt').write_bytes(base64.b64encode(('\n'.join(lines)+'\n').encode())+b'\n')
+        Path(name+'.txt').write_bytes(base64.b64encode(('\n'.join(lines)+'\n').encode()))
 if __name__=='__main__':main()
