@@ -1,5 +1,8 @@
 name: Refresh public subscription
 on:
+  push:
+    branches: [main]
+    paths: ['update.py', '.github/workflows/refresh.yml']
   workflow_dispatch:
   schedule:
     - cron: '17 */6 * * *'
@@ -11,7 +14,7 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +27,23 @@ jobs:
           unzip -q xray.zip xray
           chmod +x xray
       - name: Check two HTTPS destinations via each candidate
-        run: XRAY="$RUNNER_TEMP/xray" python3 update.py
+        shell: bash
+        run: |
+          XRAY="$RUNNER_TEMP/xray" python3 -u update.py 2>&1 | tee "$RUNNER_TEMP/check.log"
+      - name: Summarize diagnostics
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, collections
+          log=pathlib.Path(os.environ["RUNNER_TEMP"])/"check.log"
+          if log.exists():
+              lines=log.read_text().splitlines()
+              for prefix in ["Candidates","Screened","Repeated","Failed","Xray:","SOCKS","Insufficient"]:
+                  group=[l for l in lines if l.startswith(prefix)]
+                  if group:
+                      msg=(str(len(group))+" x "+group[0][:600]).replace("%","%25")
+                      print("::notice::"+msg)
+          PY
       - name: Publish only sanitized public lists
         env:
           GH_TOKEN: ${{ github.token }}
